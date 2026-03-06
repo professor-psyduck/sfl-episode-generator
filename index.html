@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SFL Episode File Generator</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #f5f5f5;
+      color: #333;
+      padding: 2rem;
+      max-width: 900px;
+      margin: 0 auto;
+    }
+    h1 { margin-bottom: 0.5rem; color: #2c5f2d; }
+    .subtitle { color: #666; margin-bottom: 2rem; }
+    .section { background: white; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+    .section h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #2c5f2d; }
+    label { display: block; font-weight: 600; margin-bottom: 0.5rem; }
+    textarea {
+      width: 100%; height: 200px; padding: 0.75rem; border: 1px solid #ccc;
+      border-radius: 6px; font-family: monospace; font-size: 0.85rem; resize: vertical;
+    }
+    textarea:focus { outline: none; border-color: #2c5f2d; box-shadow: 0 0 0 2px rgba(44,95,45,0.2); }
+    input[type="file"] { margin-bottom: 1rem; }
+    button {
+      background: #2c5f2d; color: white; border: none; padding: 0.75rem 1.5rem;
+      border-radius: 6px; font-size: 1rem; cursor: pointer; font-weight: 600;
+    }
+    button:hover { background: #3a7d3b; }
+    button:disabled { background: #999; cursor: not-allowed; }
+    .btn-row { display: flex; gap: 1rem; align-items: center; margin-top: 1rem; }
+    #preview { margin-top: 1rem; }
+    .episode-card {
+      background: #f9f9f9; border: 1px solid #e0e0e0; border-radius: 6px;
+      padding: 1rem; margin-bottom: 0.75rem;
+    }
+    .episode-card h3 { font-size: 0.95rem; color: #2c5f2d; }
+    .episode-card .meta { font-size: 0.8rem; color: #666; margin-top: 0.25rem; }
+    .episode-card .filename { font-family: monospace; font-size: 0.8rem; color: #888; margin-top: 0.25rem; }
+    .status { padding: 0.75rem; border-radius: 6px; margin-top: 1rem; font-weight: 600; }
+    .status.success { background: #e8f5e9; color: #2e7d32; }
+    .status.error { background: #fbe9e7; color: #c62828; }
+    .ref-list { margin-top: 1rem; }
+    .ref-list textarea { height: 120px; background: #f9f9f9; }
+    .help { font-size: 0.85rem; color: #888; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>SFL Episode File Generator</h1>
+  <p class="subtitle">Generate .txt files for new podcast episodes to upload to OpenAI Assistant</p>
+
+  <div class="section">
+    <h2>1. Add Episode Data</h2>
+    <label for="csvFile">Upload your CSV file:</label>
+    <input type="file" id="csvFile" accept=".csv">
+    <div style="margin-top:1rem;">
+      <label for="fromEpisode">Only show episodes starting from #:</label>
+      <input type="number" id="fromEpisode" min="1" placeholder="e.g. 303" style="width:120px; padding:0.5rem; border:1px solid #ccc; border-radius:6px; font-size:1rem;">
+      <span class="help" style="display:inline; margin-left:0.5rem;">Leave blank to show all</span>
+    </div>
+    <p class="help" style="margin-top:0.75rem;">Only episodes you select below will be included in the download. You can safely upload your full CSV.</p>
+  </div>
+
+  <div class="section">
+    <h2>2. Preview & Select Episodes</h2>
+    <div class="btn-row">
+      <button id="parseBtn" onclick="parseCSV()">Parse CSV</button>
+      <span id="parseStatus" style="color:#666; font-size:0.9rem;"></span>
+    </div>
+    <div id="preview"></div>
+  </div>
+
+  <div class="section">
+    <h2>3. Download Files</h2>
+    <div class="btn-row">
+      <button id="downloadBtn" onclick="downloadZip()" disabled>Download .zip</button>
+    </div>
+    <div id="downloadStatus"></div>
+
+    <div class="ref-list">
+      <label>Episode reference list entries (copy into sfl-episode-list.txt):</label>
+      <textarea id="refList" readonly placeholder="Parse episodes first..."></textarea>
+    </div>
+  </div>
+
+  <script>
+    let parsedEpisodes = [];
+
+    function parseCSVText(text) {
+      const rows = [];
+      let current = '';
+      let inQuotes = false;
+      let row = [];
+
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        const next = text[i + 1];
+
+        if (inQuotes) {
+          if (ch === '"' && next === '"') {
+            current += '"';
+            i++;
+          } else if (ch === '"') {
+            inQuotes = false;
+          } else {
+            current += ch;
+          }
+        } else {
+          if (ch === '"') {
+            inQuotes = true;
+          } else if (ch === ',') {
+            row.push(current.trim());
+            current = '';
+          } else if (ch === '\n' || (ch === '\r' && next === '\n')) {
+            row.push(current.trim());
+            current = '';
+            if (row.length > 1 || row[0] !== '') rows.push(row);
+            row = [];
+            if (ch === '\r') i++;
+          } else {
+            current += ch;
+          }
+        }
+      }
+      // last field/row
+      row.push(current.trim());
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+
+      return rows;
+    }
+
+    function slugify(title) {
+      return title.split('').map(c => /[a-zA-Z0-9]/.test(c) ? c.toLowerCase() : '-').join('');
+    }
+
+    function makeFilename(num, title) {
+      return `episode-${num}-${slugify(title)}.txt`;
+    }
+
+    function makeFileContent(ep) {
+      return `Title: ${ep.title}\nEpisode Number: ${ep.number}\nURL: ${ep.url}\nDescription: ${ep.description}\n\nTranscript:\n${ep.transcript}\n`;
+    }
+
+    function parseCSV() {
+      const fileInput = document.getElementById('csvFile');
+
+      if (fileInput.files.length > 0) {
+        const reader = new FileReader();
+        reader.onload = (e) => processCSVText(e.target.result);
+        reader.readAsText(fileInput.files[0]);
+      } else {
+        document.getElementById('parseStatus').textContent = 'Please upload a CSV file.';
+      }
+    }
+
+    function processCSVText(text) {
+      const rows = parseCSVText(text);
+      if (rows.length < 2) {
+        document.getElementById('parseStatus').textContent = 'No data rows found.';
+        return;
+      }
+
+      const header = rows[0].map(h => h.toLowerCase().trim());
+      const numIdx = header.indexOf('episode number');
+      const titleIdx = header.indexOf('title');
+      const urlIdx = header.indexOf('url');
+      const descIdx = header.indexOf('description');
+      const transIdx = header.indexOf('transcript');
+
+      if (numIdx === -1 || titleIdx === -1) {
+        document.getElementById('parseStatus').textContent = 'CSV must have "Episode Number" and "Title" columns.';
+        return;
+      }
+
+      parsedEpisodes = [];
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        const num = (r[numIdx] || '').trim();
+        const title = (r[titleIdx] || '').trim();
+        if (!num || !title) continue;
+
+        parsedEpisodes.push({
+          number: num,
+          title: title,
+          url: (r[urlIdx] || '').trim(),
+          description: (r[descIdx] || '').trim(),
+          transcript: (r[transIdx] || '').trim(),
+          selected: true
+        });
+      }
+
+      // Sort by episode number
+      parsedEpisodes.sort((a, b) => parseInt(a.number) - parseInt(b.number));
+
+      // Filter by "from episode" number
+      const fromNum = parseInt(document.getElementById('fromEpisode').value);
+      if (!isNaN(fromNum)) {
+        parsedEpisodes = parsedEpisodes.filter(ep => parseInt(ep.number) >= fromNum);
+      }
+
+      document.getElementById('parseStatus').textContent = `Found ${parsedEpisodes.length} episode(s).`;
+      renderPreview();
+      updateRefList();
+      document.getElementById('downloadBtn').disabled = false;
+      document.getElementById('downloadIndividualBtn').disabled = false;
+    }
+
+    function renderPreview() {
+      const container = document.getElementById('preview');
+      if (parsedEpisodes.length === 0) {
+        container.innerHTML = '<p style="color:#999;">No episodes parsed yet.</p>';
+        return;
+      }
+
+      container.innerHTML = `
+        <div style="margin: 1rem 0 0.5rem; display:flex; gap:1rem; align-items:center;">
+          <label><input type="checkbox" id="selectAll" checked onchange="toggleAll(this.checked)"> Select all</label>
+          <span style="color:#666; font-size:0.85rem;">${parsedEpisodes.length} episode(s)</span>
+        </div>
+      ` + parsedEpisodes.map((ep, i) => `
+        <div class="episode-card">
+          <label style="display:flex; gap:0.5rem; align-items:flex-start;">
+            <input type="checkbox" ${ep.selected ? 'checked' : ''} onchange="parsedEpisodes[${i}].selected=this.checked; updateRefList();" style="margin-top:3px;">
+            <div>
+              <h3>Episode ${ep.number}: ${ep.title}</h3>
+              <div class="meta">${ep.description ? ep.description.substring(0, 150) + '...' : 'No description'}</div>
+              <div class="filename">${makeFilename(ep.number, ep.title)}</div>
+            </div>
+          </label>
+        </div>
+      `).join('');
+    }
+
+    function toggleAll(checked) {
+      parsedEpisodes.forEach(ep => ep.selected = checked);
+      renderPreview();
+      updateRefList();
+    }
+
+    function getSelected() {
+      return parsedEpisodes.filter(ep => ep.selected);
+    }
+
+    function updateRefList() {
+      const selected = getSelected();
+      const lines = selected.map(ep => `${ep.number}: ${ep.title}`);
+      document.getElementById('refList').value = lines.join('\n');
+    }
+
+    async function downloadZip() {
+      const selected = getSelected();
+      if (selected.length === 0) {
+        document.getElementById('downloadStatus').innerHTML = '<div class="status error">No episodes selected.</div>';
+        return;
+      }
+
+      const zip = new JSZip();
+      selected.forEach(ep => {
+        const filename = makeFilename(ep.number, ep.title);
+        const content = makeFileContent(ep);
+        zip.file(filename, content);
+      });
+
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sfl-episodes-${selected[0].number}-${selected[selected.length - 1].number}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      document.getElementById('downloadStatus').innerHTML =
+        `<div class="status success">Downloaded ${selected.length} episode file(s) as zip.</div>`;
+    }
+
+  </script>
+</body>
+</html>
